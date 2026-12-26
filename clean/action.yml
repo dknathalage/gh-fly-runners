@@ -1,0 +1,19 @@
+name: Clean a Fly runner
+description: Puts the machine to sleep, however the job ended, and removes what is left of its runner. Needs a checkout with the config file.
+inputs:
+  fly-token: {description: Fly token of the app in the config file, required: true}
+  github-token: {description: Token that may register runners for this repo, required: true}
+  runner: {description: The output runner of wake, required: true}
+  machine: {description: The output machine of wake, required: true}
+  config: {description: The config file, default: .github/runners/fly.toml}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../runners.py" clean
+      env:
+        FLY_TOKEN: ${{ inputs.fly-token }}
+        ADMIN_TOKEN: ${{ inputs.github-token }}
+        RUNNER: ${{ inputs.runner }}
+        MACHINE: ${{ inputs.machine }}
+        CONFIG: ${{ inputs.config }}

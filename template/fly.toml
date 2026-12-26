@@ -1,0 +1,14 @@
+app = "APP"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  RUNNERS = "2"
+  DISK_GB = "8"
+
+[[vm]]
+  cpu_kind = "performance"
+  cpus = 2
+  memory = "4gb"

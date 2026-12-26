@@ -1,0 +1,27 @@
+name: Wake a Fly runner
+description: Wakes one of this private repo's sleeping Fly machines for one job. Needs a checkout with the config file.
+inputs:
+  fly-token: {description: Fly token of the app in the config file, required: true}
+  github-token: {description: Token that may register runners for this repo, required: true}
+  minutes: {description: The machine stops after this many minutes awake, default: "60"}
+  wait: {description: Minutes to wait if all machines are busy, default: "10"}
+  config: {description: The config file, default: .github/runners/fly.toml}
+outputs:
+  runner:
+    description: For runs-on of the job
+    value: ${{ steps.wake.outputs.runner }}
+  machine:
+    description: For the action clean
+    value: ${{ steps.wake.outputs.machine }}
+runs:
+  using: composite
+  steps:
+    - id: wake
+      shell: bash
+      run: python3 "$GITHUB_ACTION_PATH/../runners.py" wake
+      env:
+        FLY_TOKEN: ${{ inputs.fly-token }}
+        ADMIN_TOKEN: ${{ inputs.github-token }}
+        MINUTES: ${{ inputs.minutes }}
+        WAIT: ${{ inputs.wait }}
+        CONFIG: ${{ inputs.config }}

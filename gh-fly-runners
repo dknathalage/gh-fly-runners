@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tool=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+folder=.github/runners
+
+usage() {
+  cat << 'X'
+Run a private repo's GitHub Actions on your own Fly.io machines.
+
+  gh fly-runners init     write .github/runners, to be edited
+  gh fly-runners up       make the app, the image, the machines and the secrets, or bring them up to date
+  gh fly-runners status   show the machines and the secrets
+  gh fly-runners down     delete the app with its machines, and the secrets
+X
+}
+
+fail() { echo "$1" >&2; exit 1; }
+
+need() { for name in "$@"; do command -v "$name" > /dev/null || fail "This needs $name."; done; }
+
+enter() {
+  need git jq fly
+  cd "$(git rev-parse --show-toplevel)"
+  repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
+}
+
+read_config() {
+  [ -f $folder/fly.toml ] || fail "There is no $folder/fly.toml: run gh fly-runners init first."
+  config=$(fly config show --local -c $folder/fly.toml)
+  app=$(get .app)
+}
+
+get() { jq -er "$1" <<< "$config" || fail "$folder/fly.toml does not say $1."; }
+
+has_secret() { gh secret list -R "$repo" --json name -q '.[].name' | grep -qx "$1"; }
+
+app_name() {
+  local name
+  name=$(tr '[:upper:]' '[:lower:]' <<< "${1##*/}" | tr -cs 'a-z0-9\n' '-' | cut -c1-40)
+  name=${name#-}
+  echo "${name%-}-runners-$(openssl rand -hex 3)"
+}
+
+private_only() { [ "$(gh api "repos/$repo" -q .private)" = true ] || fail "$repo is public. Nothing was done."; }
+
+init() {
+  enter
+  private_only
+  [ ! -e $folder/fly.toml ] || fail "$folder/fly.toml is there already."
+  mkdir -p $folder
+  sed "s/APP/$(app_name "$repo")/" "$tool/template/fly.toml" > $folder/fly.toml
+  cp "$tool/template/Dockerfile" $folder/
+  echo "Made $folder. Set the size in fly.toml and the tools in the Dockerfile, then run gh fly-runners up."
+}
+
+up() {
+  enter
+  private_only
+  read_config
+  local region count disk kind cpus memory machines label token made=no
+  region=$(get .primary_region); count=$(get .env.RUNNERS); disk=$(get .env.DISK_GB)
+  kind=$(get '.vm[0].cpu_kind'); cpus=$(get '.vm[0].cpus'); memory=$(get '.vm[0].memory')
+
+  if ! fly status -a "$app" > /dev/null 2>&1; then
+    fly apps create "$app"
+    made=yes
+  fi
+  machines=$(fly machine list -a "$app" --json)
+  if jq -e 'any(.[]; .state != "stopped" and .state != "created")' <<< "$machines" > /dev/null; then
+    fail "A machine of $app is awake. Nothing was changed: run this again when it sleeps."
+  fi
+
+  label=runner-$(date +%s)
+  (cd $folder && fly deploy -c fly.toml -a "$app" --remote-only --build-only --push --image-label "$label")
+  for id in $(jq -r '.[].id' <<< "$machines"); do fly machine destroy "$id" -a "$app" --force; done
+  for n in $(seq "$count"); do
+    fly machine create "registry.fly.io/$app:$label" -a "$app" -n "runner-$n" -r "$region" --restart no \
+      --vm-cpu-kind "$kind" --vm-cpus "$cpus" --vm-memory "$memory" --rootfs-size "$disk"
+  done
+
+  if [ $made = yes ] || ! has_secret RUNNERS_FLY_TOKEN; then
+    fly tokens create deploy -a "$app" -n runners -x 8760h --json | jq -ej .token | gh secret set RUNNERS_FLY_TOKEN -R "$repo"
+  fi
+  if ! has_secret RUNNERS_GITHUB_TOKEN; then
+    echo "Make a GitHub token for $repo with one permission, Administration: Read and write:"
+    echo "https://github.com/settings/personal-access-tokens/new?name=runners&expires_in=365&administration=write"
+    read -rsp "Paste it here (it is not shown): " token
+    echo
+    GH_TOKEN=$token gh api "repos/$repo/actions/runners" > /dev/null || fail "This token may not manage the runners of $repo."
+    printf %s "$token" | gh secret set RUNNERS_GITHUB_TOKEN -R "$repo"
+  fi
+  echo "$count machines of $app are ready, asleep."
+}
+
+status() {
+  enter
+  read_config
+  echo "$app"
+  fly machine list -a "$app" --json | jq -r '.[] | "  \(.name): \(.state), \(.config.guest.cpus) cores, \(.config.guest.memory_mb) MB"' | sort
+  for name in RUNNERS_FLY_TOKEN RUNNERS_GITHUB_TOKEN; do
+    if has_secret $name; then echo "  $name: stored"; else echo "  $name: missing, run gh fly-runners up"; fi
+  done
+}
+
+down() {
+  enter
+  read_config
+  local answer
+  echo "This deletes the Fly app $app with its machines, and two secrets of $repo. It cannot be undone."
+  read -rp "Type $app to go on: " answer
+  [ "$answer" = "$app" ] || fail "Nothing was deleted."
+  fly apps destroy "$app" --yes
+  for name in RUNNERS_FLY_TOKEN RUNNERS_GITHUB_TOKEN; do
+    if has_secret $name; then gh secret delete $name -R "$repo"; fi
+  done
+  echo "Done. Delete $folder, and the token at https://github.com/settings/personal-access-tokens"
+}
+
+case "${1:-}" in
+  init | up | status | down) "$1" ;;
+  *) usage ;;
+esac

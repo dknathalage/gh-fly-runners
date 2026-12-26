@@ -1,0 +1,12 @@
+name: Test
+on: [push]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 runners_test.py
+      - run: shellcheck gh-fly-runners start.sh
